@@ -147,3 +147,15 @@ def spinner(quiet: bool = False) -> Iterator[Step]:
             progress.update(task, description=description)
 
         yield step
+
+
+def warn(message: str) -> None:
+    """Print a message built from untrusted text to the error output.
+
+    Control characters are dropped and no line can be read as a CI workflow command.
+    """
+    lines = [
+        "".join(c if c.isprintable() else " " for c in line).replace("##[", "## [")
+        for line in message.splitlines() or [""]
+    ]
+    print("copper: " + "\n  | ".join(lines), file=sys.stderr)

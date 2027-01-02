@@ -171,3 +171,103 @@ def test_raw_report_needs_the_sources(tmp_path: Path, capsys: pytest.CaptureFixt
     assert main(["show", "-d", report, "--source", str(tmp_path), "-F", "text"]) == 0
     out = capsys.readouterr().out
     assert "@types/demo 13.0.5" in out and "unknown: 1" in out
+
+
+def test_the_grype_configuration_of_the_project_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a configuration given by the caller reaches Grype."""
+    project = project_with_tools(tmp_path, monkeypatch)
+    (project / ".grype.yaml").write_text("db:\n  update-url: http://127.0.0.1:9\n")
+    trusted = tmp_path / "trusted.yaml"
+    trusted.write_text("ignore: []\n")
+
+    def grype_arguments(*options: str) -> list[str]:
+        """Run the command and return what Grype received."""
+        assert run(tmp_path, project, "-q", *options)[0] == 0
+        calls = [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()]
+        arguments: list[str] = [c[1] for c in calls if c[0] == "grype"][-1]
+        return arguments
+
+    assert "--config" not in grype_arguments()
+    assert grype_arguments("--grype-config", str(trusted))[-2:] == ["--config", str(trusted)]
+    assert run(tmp_path, project, "--grype-config", str(tmp_path / "no.yaml"))[0] == 2
+    assert run(tmp_path, project, "-e", "depscan", "--grype-config", str(trusted))[0] == 2
+
+
+@pytest.mark.parametrize("install", [False, True])
+def test_cdxgen_secure_mode(install: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without --install-deps cdxgen runs in secure mode, whatever the caller asks."""
+    project = project_with_tools(tmp_path, monkeypatch)
+    monkeypatch.setenv("CDXGEN_SECURE_MODE", "false")
+    tool = tmp_path / "bin" / "cdxgen"
+    seen = tmp_path / "mode"
+    script = tool.read_text().replace(
+        "name, args =",
+        f"Path({str(seen)!r}).write_text(os.environ['CDXGEN_SECURE_MODE'])\nname, args =",
+    )
+    tool.write_text(script)
+    options = ["--sbom", "cdxgen", "-q", *(["--install-deps"] if install else [])]
+    assert run(tmp_path, project, *options)[0] == 0
+    assert seen.read_text() == ("false" if install else "true")
+
+
+def test_outputs_do_not_follow_links_of_the_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link committed under a predictable temporary name is left alone."""
+    project = project_with_tools(tmp_path, monkeypatch)
+    victim = tmp_path / "victim"
+    victim.write_text("untouched")
+    (tmp_path / "report.tmp").symlink_to(victim)
+    (tmp_path / "sbom.json.tmp").symlink_to(victim)
+    code, output, sbom = run(tmp_path, project, "-q")
+    assert code == 0
+    assert victim.read_text() == "untouched"
+    assert not output.is_symlink() and not sbom.is_symlink()
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_unreadable_manifest_is_reported_not_fatal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The analysis is kept, and nothing is said to be indirect for the broken ecosystem."""
+    project = project_with_tools(tmp_path, monkeypatch)
+    (project / "fixtures").mkdir()
+    (project / "fixtures" / "package.json").write_text("{ broken")
+    code, output, _ = run(tmp_path, project, "-q")
+    assert code == 0
+    assert "Manifest fixtures/package.json skipped" in capsys.readouterr().err
+    report = load_any(output)
+    assert isinstance(report, ScaReport)
+    assert report.findings[0].direct is True
+    assert read_declared(project).lookup(Package("x", "1", "t", "pkg:npm/other@1")) == (None, ())
+
+
+def test_sarif_keeps_the_warning_of_an_empty_sbom(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SARIF report of nothing checked still says so."""
+    project = project_with_tools(tmp_path, monkeypatch)
+    tool = tmp_path / "bin" / "syft"
+    tool.write_text(
+        tool.read_text().replace('[{{"name": "x"}}]', "[]").replace('[{"name": "x"}]', "[]")
+    )
+    code, output, _ = run(tmp_path, project, "-F", "sarif", "-q")
+    assert code == 0
+    assert "nothing was checked" in load_any(output).scan.errors[0].message
+
+
+def test_scanners_do_not_receive_the_settings_of_copper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Secrets of the upload stay out of the environment of the tools."""
+    project = project_with_tools(tmp_path, monkeypatch)
+    monkeypatch.setenv("COPPER_API_TOKEN", "secret")
+    seen = tmp_path / "environment"
+    for name in ("syft", "grype"):
+        tool = tmp_path / "bin" / name
+        record = f"open({str(seen)!r}, 'a').write(json.dumps(sorted(os.environ)))\nname, args ="
+        tool.write_text(tool.read_text().replace("name, args =", record))
+    assert run(tmp_path, project, "-q")[0] == 0
+    assert "COPPER_" not in seen.read_text()

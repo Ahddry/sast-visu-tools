@@ -13,6 +13,7 @@ import pytest
 
 from copper import cli
 from copper.cli import main
+from copper.jsontools import ReportError
 from copper.model import (
     Finding,
     Location,
@@ -80,6 +81,9 @@ class MemoryStore:
     def save_project(self, project: Project) -> None:
         """Keep the project."""
         self.projects[project.name] = project
+
+    def check_scan(self, project: str, record: ScanRecord) -> None:
+        """Accept any size."""
 
     def save_scan(self, project: str, record: ScanRecord) -> None:
         """Keep the scan."""
@@ -298,3 +302,30 @@ def test_on_a_real_database() -> None:
     finally:
         store._client.drop_database(name)
         store.close()
+
+
+@pytest.mark.parametrize("date", ["28/12/2026", "0001-01-01T00:00:00+14:00"])
+def test_unreadable_scan_date_stores_nothing(date: str) -> None:
+    """A date that would block every later upload is refused first."""
+    store = MemoryStore()
+    bad = report(finding("a"))
+    bad = replace(bad, scan=replace(bad.scan, started_at=date))
+    with pytest.raises(ReportError, match="Invalid scan date"):
+        send(store, bad)
+    assert not store.tracked and not store.scans
+
+
+def test_oversized_scan_changes_nothing() -> None:
+    """The size is checked before the first write."""
+
+    class Refusing(MemoryStore):
+        """Store that finds every scan too large."""
+
+        def check_scan(self, project: str, record: ScanRecord) -> None:
+            """Refuse."""
+            raise ReportError("Report too large")
+
+    store = Refusing()
+    with pytest.raises(ReportError, match="too large"):
+        send(store, report(finding("a")))
+    assert not store.tracked and not store.scans

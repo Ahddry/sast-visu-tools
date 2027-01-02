@@ -134,3 +134,13 @@ def test_break_glass_does_not_hide_a_broken_gate(
 def test_unreadable_report_is_not_a_pass(tmp_path: Path) -> None:
     """A missing report must never look like a successful gate."""
     assert main(["gate", str(tmp_path / "none.json"), "--max-high", "0"]) == 2
+
+
+def test_unparsable_report_is_not_a_blocked_gate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exit code 2, not the 1 of a blocking gate."""
+    report = tmp_path / "deep.json"
+    report.write_text("[" * 200_000)
+    assert main(["gate", "--max-high", "0", str(report)]) == 2
+    assert capsys.readouterr().err.startswith("copper: ")

@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from copper.cli import build_parser, main
-from copper.ui import show_header, spinner
+from copper.ui import show_header, spinner, warn
 
 
 class Terminal(io.TextIOWrapper):
@@ -121,3 +121,12 @@ def test_spinner_is_silent_without_terminal(capsys: pytest.CaptureFixture[str]) 
     with spinner() as step:
         step("Scanning")
     assert capsys.readouterr() == ("", "")
+
+
+def test_untrusted_messages_cannot_forge_lines(capsys: pytest.CaptureFixture[str]) -> None:
+    """No control character, and no line that a CI would read as a command."""
+    warn("bad key\n::error::forged\r\x1b[31m##[add-mask]x")
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == "copper: bad key"
+    assert all(line.startswith("  | ") and "\x1b" not in line for line in lines[1:])
+    assert "##[" not in "".join(lines)

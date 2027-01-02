@@ -1,5 +1,6 @@
 # Tests copper, then publishes the sast and sca images to ghcr.io.
-# Runs on a vX.Y.Z tag matching the version in pyproject.toml, or by hand.
+# Publishes from a vX.Y.Z tag matching the version in pyproject.toml. A run started by
+# hand on a branch only tests.
 name: Publish images
 
 on:
@@ -51,6 +52,8 @@ jobs:
 
   publish:
     needs: test
+    # Never from a branch, which could overwrite the images of a released version.
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

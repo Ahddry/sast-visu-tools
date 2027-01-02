@@ -3,10 +3,12 @@
 import argparse
 import json
 import os
+import secrets
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
+from http.client import HTTPException
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -25,7 +27,7 @@ from copper.sbom import read_components
 from copper.sca import ScaReport, sca_to_dict
 from copper.sca_scan import SbomTool, ScaEngine, scan_dependencies
 from copper.summary import Detail, notices
-from copper.ui import print_help, show_header, spinner
+from copper.ui import print_help, show_header, spinner, warn
 from copper.upload import Options, Store, Summary, project_name, upload, upload_dependencies
 
 if TYPE_CHECKING:
@@ -40,7 +42,6 @@ _DETAIL_FLAGS = {
     Detail.CWE: ("-c --cwe", "CWE weaknesses"),
     Detail.FILES: ("-f --files", "files with vulnerabilities"),
     Detail.CLASSES: ("-C --vuln-class", "vulnerability classes (Semgrep)"),
-    Detail.DIRECT: ("-d --direct", "vulnerable direct dependencies (SCA)"),
     Detail.DIRECT: ("-d --direct", "vulnerable direct dependencies (SCA)"),
     Detail.PACKAGES: ("-p --packages", "vulnerable packages (SCA)"),
     Detail.EXPLOITED: ("-k --kev", "known exploited vulnerabilities (SCA)"),
@@ -165,6 +166,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="let cdxgen run package managers and build tools on the project",
     )
+    dependencies.add_argument(
+        "--grype-config",
+        type=Path,
+        help="trusted Grype configuration; the one of the project is never read",
+    )
     dependencies.add_argument("-q", "--quiet", action="store_true", help="print nothing on success")
     return parser
 
@@ -225,9 +231,17 @@ def _gate(args: argparse.Namespace) -> int:
 
 def _write(path: Path, document: dict[str, object]) -> None:
     """Write a JSON document, replacing the file only once it is fully written."""
-    temporary = path.with_name(f"{path.name}.tmp")
-    temporary.write_text(json.dumps(document, indent=4, ensure_ascii=False) + "\n", "utf-8")
-    temporary.replace(path)
+    text = json.dumps(document, indent=4, ensure_ascii=False) + "\n"
+    # The scanned project may be the current directory: an unpredictable name, created
+    # exclusively, never follows a link committed there.
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _sast(args: argparse.Namespace) -> int:
@@ -254,7 +268,7 @@ def _sca(args: argparse.Namespace) -> int:
         show_header(sys.stderr)
     with spinner(args.quiet) as step:
         report, sbom = scan_dependencies(
-            args.target, args.sbom, args.engine, args.install_deps, step
+            args.target, args.sbom, args.engine, args.install_deps, step, args.grype_config
         )
     _write(args.sbom_output, sbom)
     _write(output, sca_to_sarif(report) if args.format == "sarif" else sca_to_dict(report))
@@ -393,8 +407,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         commands["upload"] = _upload
         commands["sca"] = _sca
         return commands[args.command](args)
-    except (ValueError, OSError) as error:
-        print(f"copper: {error}", file=sys.stderr)
+    except (ValueError, OSError, RecursionError, OverflowError, HTTPException) as error:
+        warn(str(error) or type(error).__name__)
         return 2
 
 

@@ -70,6 +70,10 @@ Une variable de pipeline prime sur les variables du projet : sans restriction, u
 
 *Build with Parameters*, champ `COPPER_BREAK_GLASS` : le motif ne vaut que pour ce build, et reste dans ses paramètres. Toute personne autorisée à lancer un build peut l'utiliser.
 
+## Secrets dans Jenkins
+
+Une variable du bloc `environment` global est visible de toutes les étapes, de toutes les branches. Pour le jeton de l'API ou l'URI MongoDB, préférez `withCredentials` autour de la seule commande `copper upload`. `copper` ne transmet pas ses variables `COPPER_*` aux scanners, mais cela ne protège pas les autres secrets du job.
+
 ## Limites connues
 
 - Images `linux/amd64` uniquement.

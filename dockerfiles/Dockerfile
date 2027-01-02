@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Images of copper: targets "sast" (Opengrep) and "sca" (Syft and Grype).
 # Build from the repository root:
 #   docker build -f dockerfiles/Dockerfile --target sast -t copper-sast .

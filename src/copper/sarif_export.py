@@ -6,7 +6,7 @@ SARIF cannot carry everything: the native JSON stays the complete report.
 from urllib.parse import quote
 
 from copper.adapters.sarif import FINGERPRINT_KEY
-from copper.model import Finding, Report, Severity, SuppressionKind
+from copper.model import Finding, Report, ScanError, Severity, SuppressionKind
 from copper.sca import ScaReport
 
 _SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
@@ -73,6 +73,21 @@ def _result(finding: Finding) -> dict[str, object]:
     return result
 
 
+def _add_errors(run: dict[str, object], errors: tuple[ScanError, ...]) -> None:
+    """Write the scan errors of a run, so that an incomplete scan does not look clean."""
+    if errors:
+        notifications = [
+            {
+                "level": "warning" if (e.level or "").startswith("warn") else "error",
+                "message": {"text": e.message},
+            }
+            for e in errors
+        ]
+        run["invocations"] = [
+            {"executionSuccessful": True, "toolExecutionNotifications": notifications}
+        ]
+
+
 def report_to_sarif(report: Report) -> dict[str, object]:
     """Serialise a report as a single SARIF run."""
     rules: dict[str, dict[str, object]] = {}
@@ -85,17 +100,7 @@ def report_to_sarif(report: Report) -> dict[str, object]:
         "tool": {"driver": driver},
         "results": [_result(finding) for finding in report.findings],
     }
-    if report.scan.errors:
-        notifications = [
-            {
-                "level": "warning" if (e.level or "").startswith("warn") else "error",
-                "message": {"text": e.message},
-            }
-            for e in report.scan.errors
-        ]
-        run["invocations"] = [
-            {"executionSuccessful": True, "toolExecutionNotifications": notifications}
-        ]
+    _add_errors(run, report.scan.errors)
     return {"$schema": _SCHEMA, "version": "2.1.0", "runs": [run]}
 
 
@@ -146,5 +151,6 @@ def sca_to_sarif(report: ScaReport) -> dict[str, object]:
     driver: dict[str, object] = {"name": report.scan.tool.name, "rules": list(rules.values())}
     if report.scan.tool.version:
         driver["semanticVersion"] = report.scan.tool.version
-    run = {"tool": {"driver": driver}, "results": results}
+    run: dict[str, object] = {"tool": {"driver": driver}, "results": results}
+    _add_errors(run, report.scan.errors)
     return {"$schema": _SCHEMA, "version": "2.1.0", "runs": [run]}

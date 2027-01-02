@@ -124,7 +124,7 @@ Celles de ce document, avec les précisions suivantes. Les [cas de test](api/tra
 
 1. Le fingerprint est celui du rapport, le serveur ne le recalcule pas. Deux résultats de même fingerprint comptent pour un.
 2. La branche est `branch` de la requête, sinon `source.branch` du rapport. Un projet sans branche suivie prend celle du premier rapport qui en indique une.
-3. La date d'un scan est `scan.started_at`, sinon la date de réception.
+3. La date d'un scan est `scan.started_at`, sinon la date de réception. Une date illisible (hors ISO 8601) fait refuser le rapport avant tout enregistrement.
 4. Un fichier de `missing_paths` est supprimé : ses vulnérabilités se ferment si l'outil et le jeu de règles correspondent. La valeur `(no location)` ne désigne jamais un fichier.
 5. Quand `files_listed` est faux, la condition sur les fichiers analysés ne s'applique pas.
 6. Un `report_id` déjà reçu ne change rien : réponse `200` avec le résumé d'origine.

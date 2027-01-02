@@ -204,14 +204,15 @@ uv run copper show -a copper-sca-report.json
 | `-o`, `--output` | Report, `copper-sca-report.<format>` by default |
 | `--sbom-output` | SBOM, `copper-sbom.cdx.json` by default |
 | `--install-deps` | Lets cdxgen run the package managers and build tools of the project |
+| `--grype-config` | Grype configuration you trust, for its ignore rules |
 | `-q`, `--quiet` | Print nothing on success |
 
 Exit codes are those of `copper sast`. Use `copper gate` to block a pipeline.
 
-- **Nothing of the project is executed** unless `--install-deps` is given. Only use it on code you trust.
+- Syft only reads files. cdxgen is a larger program that may start tools: without `--install-deps`, `copper` sets `CDXGEN_SECURE_MODE=true`, which keeps it away from the build tools of the project. Use `@cdxgen/cdxgen` 13.12.1 or later, and an isolated container for code you do not trust: for a Go project it still runs `go list`, which downloads modules. Only use `--install-deps` on code you trust.
 - Syft is asked for npm development dependencies too (`SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES` to change it).
 - Syft does not resolve builds: from a `pom.xml` or an unlocked `requirements.txt` it only lists direct dependencies. Scan built artefacts, or lock the dependencies. It also misses libraries copied into the code, which cdxgen can detect.
-- The tools run outside the project, so their configuration files in it are ignored, except `.grype.yaml`: what it ignores stays in the report as suppressed.
+- The tools run outside the project, so their configuration files in it are ignored. **The `.grype.yaml` of the project is not read**: it could choose the vulnerability database. To apply ignore rules, give a file you trust with `--grype-config`; what it ignores stays in the report as suppressed.
 - dep-scan analyses the SBOM, not the sources: no reachability analysis.
 
 **Direct dependencies** are read from `package.json` (with `package-lock.json` for the exact version), `requirements*.txt` and `pyproject.toml`. For other ecosystems the answer is unknown. A library copied into the code is not declared, so it is not counted as direct.
@@ -308,7 +309,7 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-It can also be started by hand (Actions tab, *Run workflow*) once it is on the default branch. A manual run overwrites the tag of the current version if it was already published.
+It can also be started by hand (Actions tab, *Run workflow*) once it is on the default branch. On a branch, such a run only tests; started on a tag, it publishes again and overwrites the image tag.
 
 The packages of a private repository are private. To pull them from the pipeline of another repository, add that repository in the settings of each package, under *Manage Actions access*.
 

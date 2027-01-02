@@ -8,6 +8,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import bson
 from bson.errors import BSONError
 from pymongo import ASCENDING, MongoClient, UpdateOne
 from pymongo.errors import PyMongoError
@@ -38,6 +39,8 @@ DEFAULT_DATABASE = "copper"
 # A lock left by a killed job expires after this delay.
 _LOCK_DURATION = timedelta(minutes=5)
 _LOCK_ATTEMPTS = 60
+# Largest document MongoDB accepts.
+_MAX_DOCUMENT = 16 * 1024 * 1024
 _CREDENTIALS = re.compile(r"//[^/\s]*@")
 
 
@@ -123,6 +126,20 @@ def finding_from(value: object) -> TrackedFinding:
         fixed=None if data.get("fixed") is None else _ref_from(data.get("fixed")),
         history=_history_from(data.get("history")),
     )
+
+
+def _scan_document(project: str, record: ScanRecord) -> dict[str, object]:
+    """Document of a scan, with its whole report."""
+    report = record.report
+    return {
+        "project": project,
+        "report_id": report.report_id,
+        "branch": record.branch,
+        "received_at": record.received_at,
+        "summary": asdict(record.summary),
+        "kind": "sca" if isinstance(report, ScaReport) else "sast",
+        "report": sca_to_dict(report) if isinstance(report, ScaReport) else report_to_dict(report),
+    }
 
 
 class MongoStore:
@@ -258,19 +275,12 @@ class MongoStore:
         with _guard():
             self._projects.update_one({"name": project.name}, {"$set": asdict(project)})
 
+    def check_scan(self, project: str, record: ScanRecord) -> None:
+        """Refuse a scan too large for one document, before anything is written."""
+        if len(bson.encode(_scan_document(project, record))) > _MAX_DOCUMENT:
+            raise ReportError("Report too large for MongoDB (16 MiB): split the scan")
+
     def save_scan(self, project: str, record: ScanRecord) -> None:
         """Add a scan with its whole report."""
         with _guard():
-            self._scans.insert_one(
-                {
-                    "project": project,
-                    "report_id": record.report.report_id,
-                    "branch": record.branch,
-                    "received_at": record.received_at,
-                    "summary": asdict(record.summary),
-                    "kind": "sca" if isinstance(record.report, ScaReport) else "sast",
-                    "report": sca_to_dict(record.report)
-                    if isinstance(record.report, ScaReport)
-                    else report_to_dict(record.report),
-                }
-            )
+            self._scans.insert_one(_scan_document(project, record))

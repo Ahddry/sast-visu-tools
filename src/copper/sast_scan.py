@@ -75,6 +75,11 @@ def _failure_detail(output: Path, printed: str) -> str:
     return detail or printed.strip()[-2000:] or "no error message"
 
 
+def tool_environment() -> dict[str, str]:
+    """Environment of the scanners, without the settings and secrets of copper."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("COPPER_")}
+
+
 def _run_engine(engine: Engine, configs: Sequence[str], root: Path, target: str) -> object:
     """Run the scanner from the project root, so that reported paths are relative to it."""
     executable = shutil.which(engine.value)
@@ -85,7 +90,9 @@ def _run_engine(engine: Engine, configs: Sequence[str], root: Path, target: str)
         output = Path(temporary) / "report.json"
         command = build_command(engine, executable, configs, output, target)
         # The command is a fixed list of arguments, without any shell.
-        done = subprocess.run(command, cwd=root, capture_output=True, text=True)  # noqa: S603
+        done = subprocess.run(  # noqa: S603
+            command, cwd=root, env=tool_environment(), capture_output=True, text=True
+        )
         # 0: success, 1: success with findings. Anything else is a failed scan.
         if done.returncode not in (0, 1) or not output.is_file():
             detail = _failure_detail(output, done.stderr or done.stdout)

@@ -1,11 +1,10 @@
 """Generate the SBOM of a project and look for vulnerabilities in it."""
 
-import os
 import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 from enum import StrEnum
@@ -16,7 +15,7 @@ from copper.adapters.grype import parse_grype
 from copper.jsontools import ReportError, as_object, load_json, optional_str
 from copper.manifests import mark_direct
 from copper.model import ScanError, Tool
-from copper.sast_scan import Step, read_source, silent
+from copper.sast_scan import Step, read_source, silent, tool_environment
 from copper.sca import ScaReport
 
 
@@ -71,13 +70,16 @@ def _find(name: str, option: str) -> str:
     return executable
 
 
-def _run(name: str, command: Sequence[str], workdir: Path) -> None:
+def _run(
+    name: str, command: Sequence[str], workdir: Path, settings: Mapping[str, str] | None = None
+) -> None:
     """Run a tool outside the project, so that its configuration files are not picked up."""
     environment = {
         "SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES": "true",
-        **os.environ,
+        **tool_environment(),
         "SYFT_CHECK_FOR_APP_UPDATE": "false",
         "GRYPE_CHECK_FOR_APP_UPDATE": "false",
+        **(settings or {}),
     }
     # The command is a fixed list of arguments, without any shell.
     done = subprocess.run(  # noqa: S603
@@ -105,17 +107,24 @@ def scan_dependencies(
     engine: ScaEngine = ScaEngine.GRYPE,
     install_deps: bool = False,
     step: Step = silent,
+    grype_config: Path | None = None,
 ) -> tuple[ScaReport, dict[str, object]]:
     """Analyse a project directory. Return the report and the CycloneDX SBOM behind it."""
     if not target.is_dir():
         raise ReportError(f"Nothing to analyse: {target} is not a directory")
     if install_deps and sbom_tool is not SbomTool.CDXGEN:
         raise ReportError("--install-deps only applies to --sbom cdxgen")
+    if grype_config is not None:
+        if engine is not ScaEngine.GRYPE:
+            raise ReportError("--grype-config only applies to --engine grype")
+        if not grype_config.is_file():
+            raise ReportError(f"--grype-config is not a file: {grype_config}")
     project = target.resolve()
     generator = _find(sbom_tool.value, "--sbom")
     scanner = _find(engine.value, "--engine")
-    # Grype ignore rules of the project apply; what they ignore stays in the report.
-    config = project / ".grype.yaml"
+    # Never the .grype.yaml of the project: it could choose the vulnerability database.
+    # What a trusted configuration ignores stays in the report, as suppressed.
+    config = None if grype_config is None else grype_config.resolve()
 
     started = datetime.now().astimezone()
     clock = time.monotonic()
@@ -124,7 +133,11 @@ def scan_dependencies(
         sbom_path = workdir / "bom.cdx.json"
         command = sbom_command(sbom_tool, generator, project, sbom_path, install_deps)
         step(f"Listing the dependencies with {sbom_tool.value}")
-        _run(sbom_tool.value, command, workdir)
+        # Keeps cdxgen away from the build tools of the project, even if the caller's
+        # environment asks for them.
+        secure = sbom_tool is SbomTool.CDXGEN and not install_deps
+        settings = {"CDXGEN_SECURE_MODE": "true"} if secure else None
+        _run(sbom_tool.value, command, workdir, settings)
         if not sbom_path.is_file():
             raise ReportError(f"{sbom_tool.value} wrote no SBOM")
         sbom = as_object(load_json(sbom_path), "SBOM")
@@ -133,9 +146,8 @@ def scan_dependencies(
 
         grype = engine is ScaEngine.GRYPE
         output = workdir / ("grype.json" if grype else "reports")
-        extra = config if grype and config.is_file() else None
         step(f"Looking for vulnerabilities with {engine.value}")
-        _run(engine.value, engine_command(engine, scanner, sbom_path, output, extra), workdir)
+        _run(engine.value, engine_command(engine, scanner, sbom_path, output, config), workdir)
         found = [output] if output.is_file() else sorted(output.rglob("depscan.findings.json"))
         if len(found) != 1:
             raise ReportError(f"{engine.value} wrote no usable report")

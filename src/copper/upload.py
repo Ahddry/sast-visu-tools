@@ -134,6 +134,10 @@ class Store(Protocol):
         """Update a project."""
         ...
 
+    def check_scan(self, project: str, record: ScanRecord) -> None:
+        """Fail if the scan cannot be stored."""
+        ...
+
     def save_scan(self, project: str, record: ScanRecord) -> None:
         """Add a scan."""
         ...
@@ -160,7 +164,7 @@ def _moment(text: str) -> datetime:
     """Parse a report date, taking a date without time zone as local."""
     try:
         return datetime.fromisoformat(text).astimezone()
-    except ValueError as error:
+    except (ValueError, OverflowError) as error:
         raise ReportError(f"Invalid scan date: {text!r}") from error
 
 
@@ -230,6 +234,12 @@ def _summary(
     )
 
 
+def _check_date(report: Report | ScaReport) -> None:
+    """Refuse an unreadable date before it is stored, where it would block later uploads."""
+    if report.scan.started_at:
+        _moment(report.scan.started_at)
+
+
 def upload(store: Store, report: Report, options: Options) -> tuple[Summary, bool]:
     """Store a scan. Return its effect, and False when it had already been uploaded.
 
@@ -237,6 +247,7 @@ def upload(store: Store, report: Report, options: Options) -> tuple[Summary, boo
     """
     if options.source is not None:
         check_source(options.source, report)
+    _check_date(report)
     branch = _branch(options, report)
 
     with store.lock(options.project) as project:
@@ -254,12 +265,14 @@ def upload(store: Store, report: Report, options: Options) -> tuple[Summary, boo
             exists=lambda path: _still_there(options, path),
         )
         summary = _summary(outcome, reason)
+        record = ScanRecord(report, branch, received, summary)
+        store.check_scan(project.name, record)
         # The scan is written last: an interrupted upload can simply be run again.
         if reason is None:
             store.save_findings(project.name, outcome.changed)
             project = replace(project, last_tracked_at=at)
         store.save_project(project)
-        store.save_scan(project.name, ScanRecord(report, branch, received, summary))
+        store.save_scan(project.name, record)
     return summary, True
 
 
@@ -279,6 +292,7 @@ def upload_dependencies(
     if components is not None:
         checked = bool(components)
     closable = checked and not report.scan.errors
+    _check_date(report)
 
     with store.lock(options.project) as project:
         previous = store.scan_summary(project.name, report.report_id)
@@ -294,6 +308,8 @@ def upload_dependencies(
             closable=closable,
         )
         summary = _summary(outcome, reason)
+        record = ScanRecord(report, branch, received, summary)
+        store.check_scan(project.name, record)
         if reason is None:
             store.save_vulnerabilities(project.name, outcome.changed)
             if components:
@@ -301,5 +317,5 @@ def upload_dependencies(
                 store.save_inventory(project.name, inventory)
             project = replace(project, last_sca_tracked_at=at)
         store.save_project(project)
-        store.save_scan(project.name, ScanRecord(report, branch, received, summary))
+        store.save_scan(project.name, record)
     return summary, True
